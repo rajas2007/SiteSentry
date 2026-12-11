@@ -34,7 +34,7 @@ export interface Decision {
 
 export interface ProviderStatusResponse {
   provider: string;
-  status: 'clean' | 'detected' | 'unavailable';
+  status: 'clean' | 'detected' | 'unavailable' | 'skipped_privacy';
   categories: string[];
   summary: string;
 }
@@ -52,7 +52,7 @@ export interface PageAnalysisResponse {
   recommendations: string[];
   factors: string[];
   decision: Decision;
-  threat_intelligence?: ThreatIntelligenceResponse;
+  threat_intelligence?: ThreatIntelligenceResponse | null;
 }
 
 export type ExtensionMessage =

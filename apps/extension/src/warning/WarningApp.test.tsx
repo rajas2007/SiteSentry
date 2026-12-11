@@ -8,6 +8,7 @@ interface ChromeMock {
   storage: {
     session: {
       get: Mock;
+      set?: Mock;
       remove: Mock;
     };
   };
@@ -44,6 +45,10 @@ describe('WarningApp Component', () => {
             const result = { [key]: sessionStorageStore[key] };
             if (callback) callback(result);
             return Promise.resolve(result);
+          }),
+          set: vi.fn((items: Record<string, unknown>) => {
+            Object.assign(sessionStorageStore, items);
+            return Promise.resolve();
           }),
           remove: vi.fn((key: string, callback?: () => void) => {
             delete sessionStorageStore[key];
@@ -250,9 +255,16 @@ describe('WarningApp Component', () => {
       fireEvent.click(proceedButton);
       expect(chromeMock.tabs.update).toHaveBeenCalledWith(999, { url: 'https://deceptive-login.example.com/auth' });
 
-      // Cleaned up this tab's record
+      // Cleaned up this tab's record and stored bypass marker for the tab
       expect(chromeMock.storage.session.remove).toHaveBeenCalledWith('warning_test-warning-uuid');
       expect(sessionStorageStore['warning_test-warning-uuid']).toBeUndefined();
+      expect(chromeMock.storage.session.set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bypass_999: expect.objectContaining({
+            url: 'https://deceptive-login.example.com/auth',
+          }),
+        })
+      );
 
       // Other tab's record remains intact
       expect(sessionStorageStore['warning_other-tab-uuid']).toBeDefined();

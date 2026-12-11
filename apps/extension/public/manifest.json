@@ -4,7 +4,13 @@
   "version": "0.1.0",
   "description": "Explainable AI for Intelligent Website Security, Privacy & Trust Analysis",
   "action": {
-    "default_popup": "index.html"
+    "default_popup": "index.html",
+    "default_icon": {
+      "128": "Site-Sentry-assests/site-sentry-favicon.png"
+    }
+  },
+  "icons": {
+    "128": "Site-Sentry-assests/site-sentry-favicon.png"
   },
   "background": {
     "service_worker": "assets/background.js",
@@ -18,7 +24,8 @@
   ],
   "permissions": [
     "activeTab",
-    "storage"
+    "storage",
+    "tabs"
   ],
   "host_permissions": [
     "http://localhost:8000/*"

@@ -9,3 +9,8 @@ export interface WarningData {
   recommendations: string[];
   timestamp: number;
 }
+
+export interface WarningBypassEntry {
+  url: string;
+  timestamp: number;
+}

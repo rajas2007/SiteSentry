@@ -1,19 +1,49 @@
 import { ExtensionMessage, ExtensionMessageResponse, PageAnalysisResponse, PageAnalysisRequest } from '@site-sentry/shared-types';
 import { submitAnalysis } from '../api/analysisClient';
-import { WarningData } from '../types/warning';
+import { WarningBypassEntry, WarningData } from '../types/warning';
 import { sanitizeUrl } from '../utils/url';
 
 export const storageKey = (tabId: number) => `analysis_${tabId}`;
 export const warningKey = (id: string) => `warning_${id}`;
+export const bypassKey = (tabId: number) => `bypass_${tabId}`;
+export const BYPASS_EXPIRY_MS = 15 * 60 * 1000;
 
 // L1 in-memory cache
 export const analysisState = new Map<number, PageAnalysisResponse>();
+
+// L1 in-memory error state per tab so popup displays failure instead of masking it
+export const analysisErrors = new Map<number, string>();
 
 // Request generation counter per tab to guard against out-of-order stale requests
 export const tabGenerations = new Map<number, number>();
 
 // Active warning IDs associated with tabs for prompt cleanup on tab close
 export const tabWarnings = new Map<number, Set<string>>();
+
+async function isTabUrlBypassed(tabId: number, requestUrl: string): Promise<boolean> {
+  try {
+    const key = bypassKey(tabId);
+    const stored = await chrome.storage.session.get(key);
+    const entry = stored?.[key] as WarningBypassEntry | undefined;
+    if (!entry || typeof entry.url !== 'string' || typeof entry.timestamp !== 'number') {
+      return false;
+    }
+
+    const now = Date.now();
+    const cleanEntryUrl = sanitizeUrl(entry.url);
+    const cleanRequestUrl = sanitizeUrl(requestUrl);
+    const isFresh = entry.timestamp <= now && now - entry.timestamp <= BYPASS_EXPIRY_MS;
+
+    if (isFresh && cleanEntryUrl && cleanEntryUrl === cleanRequestUrl) {
+      return true;
+    }
+
+    await chrome.storage.session.remove(key).catch(() => {});
+  } catch {
+    // Ignore storage read errors and treat as not bypassed
+  }
+  return false;
+}
 
 export function generateWarningId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -136,6 +166,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
           return;
         }
 
+        analysisErrors.delete(tabId);
         analysisState.set(tabId, data);
 
         try {
@@ -157,7 +188,11 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
         chrome.action.setBadgeText({ tabId, text: badgeText });
 
         // ADR-005: Redirect to extension-origin warning page ONLY on action === 'block'
+        // unless the user explicitly confirmed bypass for this exact sanitized URL on this tab.
         if (data.decision?.action === 'block') {
+          if (await isTabUrlBypassed(tabId, message.payload.url)) {
+            return;
+          }
           await handleBlockVerdict(tabId, message.payload, data, requestGen);
         }
       })
@@ -165,6 +200,11 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
         if (tabGenerations.get(tabId) !== requestGen) {
           return;
         }
+        const errMessage = error?.message || 'Unknown error';
+        analysisState.delete(tabId);
+        analysisErrors.set(tabId, errMessage);
+        chrome.storage.session.remove(storageKey(tabId)).catch(() => {});
+
         // Sanitized warning log without dumping error object containing raw URLs or secrets
         console.warn(`[Site Sentry] Analysis request failed for tab ${tabId}`);
 
@@ -176,7 +216,7 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
           console.warn(`[Site Sentry] Failed to set error badge for tab ${tabId}:`, badgeErr);
         }
 
-        sendResponse({ status: 'ERROR', error: error?.message || 'Unknown error' } as ExtensionMessageResponse);
+        sendResponse({ status: 'ERROR', error: errMessage } as ExtensionMessageResponse);
       });
 
     return true; // Keep message channel open for async response
@@ -210,9 +250,37 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
         console.warn(`[Site Sentry] Failed to read analysis from session storage for tab ${tabId}:`, storageError);
       }
 
+      // Check if latest request for this tab ended in error
+      if (analysisErrors.has(tabId)) {
+        sendResponse({
+          status: 'ERROR',
+          error: analysisErrors.get(tabId) || 'Unknown error',
+        } as ExtensionMessageResponse);
+        return;
+      }
+
       sendResponse({ status: 'PENDING' } as ExtensionMessageResponse);
     });
     return true; // Keep channel open
+  }
+});
+
+// Clear stale analysis state when navigating to non-HTTP(S) internal pages
+chrome.tabs.onUpdated?.addListener?.((tabId, changeInfo) => {
+  if (!changeInfo.url) return;
+  const url = changeInfo.url;
+  const isHttp = url.startsWith('http://') || url.startsWith('https://');
+  const isWarningPage = url.startsWith(chrome.runtime.getURL('pages/warning.html'));
+  if (!isHttp && !isWarningPage) {
+    tabGenerations.set(tabId, (tabGenerations.get(tabId) || 0) + 1);
+    analysisState.delete(tabId);
+    analysisErrors.delete(tabId);
+    chrome.storage.session.remove(storageKey(tabId)).catch(() => {});
+    try {
+      chrome.action.setBadgeText({ tabId, text: '' });
+    } catch {
+      // Ignore badge clear failures on closed/invalid tabs
+    }
   }
 });
 
@@ -220,11 +288,13 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabGenerations.delete(tabId);
   analysisState.delete(tabId);
+  analysisErrors.delete(tabId);
 
-  // 1. Remove analysis_${tabId}
+  // 1. Remove analysis_${tabId} and bypass_${tabId}
   chrome.storage.session.remove(storageKey(tabId)).catch((error) => {
     console.warn(`[Site Sentry] Failed to clean up session storage for tab ${tabId}:`, error);
   });
+  chrome.storage.session.remove(bypassKey(tabId)).catch(() => {});
 
   // 2. Remove associated warning_${warningId} entries
   const associatedWarnings = tabWarnings.get(tabId);

@@ -26,6 +26,9 @@ interface ChromeMock {
     onRemoved: {
       addListener: Mock;
     };
+    onUpdated?: {
+      addListener: Mock;
+    };
   };
   action: {
     setBadgeBackgroundColor: Mock;
@@ -63,6 +66,7 @@ describe('Background Service Worker Persistence and ADR-005 Warnings', () => {
   ) => boolean | void;
 
   let tabRemovedListener: (tabId: number) => void;
+  let tabUpdatedListener: (tabId: number, changeInfo: { url?: string }) => void;
   let sessionStorageStore: Record<string, unknown>;
   let chromeMock: ChromeMock;
 
@@ -132,6 +136,11 @@ describe('Background Service Worker Persistence and ADR-005 Warnings', () => {
         onRemoved: {
           addListener: vi.fn((fn) => {
             tabRemovedListener = fn;
+          }),
+        },
+        onUpdated: {
+          addListener: vi.fn((fn) => {
+            tabUpdatedListener = fn;
           }),
         },
       },
@@ -854,6 +863,111 @@ describe('Background Service Worker Persistence and ADR-005 Warnings', () => {
       // Warning storage record is cleaned up
       const warningKeys = Object.keys(sessionStorageStore).filter((k) => k.startsWith('warning_'));
       expect(warningKeys.length).toBe(0);
+    });
+  });
+
+  describe('Proceed-Anyway Bypass, Error Persistence, and Non-HTTP Tab Navigation', () => {
+    it('suppresses block redirect when valid bypass entry exists for tab and sanitized URL', async () => {
+      vi.mocked(submitAnalysis).mockResolvedValueOnce(sampleThreatResponse);
+      sessionStorageStore['bypass_1009'] = {
+        url: 'https://threat-site.com/login',
+        timestamp: Date.now(),
+      };
+      chromeMock.tabs.get.mockResolvedValue({
+        id: 1009,
+        url: 'https://threat-site.com/login?token=secret',
+      });
+
+      const sendResponse = vi.fn();
+      messageListener(
+        {
+          type: 'ANALYZE_PAGE',
+          payload: {
+            url: 'https://threat-site.com/login',
+            title: 'Threat Bypassed',
+            hostname: 'threat-site.com',
+            features: dummyFeatures,
+          },
+        },
+        { tab: { id: 1009 } },
+        sendResponse
+      );
+
+      await vi.waitFor(() => {
+        expect(sendResponse).toHaveBeenCalledWith({
+          status: 'SUCCESS',
+          data: sampleThreatResponse,
+        });
+      });
+
+      expect(chromeMock.tabs.update).not.toHaveBeenCalled();
+    });
+
+    it('returns stored ERROR status from GET_CURRENT_ANALYSIS after backend failure', async () => {
+      vi.mocked(submitAnalysis).mockRejectedValueOnce(new Error('Backend unreachable'));
+      const sendAnalyzeResponse = vi.fn();
+
+      messageListener(
+        {
+          type: 'ANALYZE_PAGE',
+          payload: {
+            url: 'https://example.com',
+            title: 'Example',
+            hostname: 'example.com',
+            features: dummyFeatures,
+          },
+        },
+        { tab: { id: 1010 } },
+        sendAnalyzeResponse
+      );
+
+      await vi.waitFor(() => {
+        expect(sendAnalyzeResponse).toHaveBeenCalledWith({
+          status: 'ERROR',
+          error: 'Backend unreachable',
+        });
+      });
+
+      chromeMock.tabs.query.mockImplementationOnce((_opts: unknown, cb: (tabs: Array<{ id?: number }>) => void) => {
+        cb([{ id: 1010 }]);
+      });
+      const sendPopupResponse = vi.fn();
+      messageListener({ type: 'GET_CURRENT_ANALYSIS' }, {}, sendPopupResponse);
+
+      await vi.waitFor(() => {
+        expect(sendPopupResponse).toHaveBeenCalledWith({
+          status: 'ERROR',
+          error: 'Backend unreachable',
+        });
+      });
+    });
+
+    it('clears cached analysis and badge when tab navigates to chrome:// page', async () => {
+      vi.mocked(submitAnalysis).mockResolvedValueOnce(sampleResponse);
+      const sendAnalyzeResponse = vi.fn();
+
+      messageListener(
+        {
+          type: 'ANALYZE_PAGE',
+          payload: {
+            url: 'https://example.com',
+            title: 'Example',
+            hostname: 'example.com',
+            features: dummyFeatures,
+          },
+        },
+        { tab: { id: 1011 } },
+        sendAnalyzeResponse
+      );
+
+      await vi.waitFor(() => {
+        expect(sessionStorageStore['analysis_1011']).toEqual(sampleResponse);
+      });
+
+      tabUpdatedListener(1011, { url: 'chrome://settings' });
+
+      expect(sessionStorageStore['analysis_1011']).toBeUndefined();
+      expect(chromeMock.action.setBadgeText).toHaveBeenCalledWith({ tabId: 1011, text: '' });
     });
   });
 });

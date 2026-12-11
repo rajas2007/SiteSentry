@@ -78,7 +78,7 @@ export function extractPageFeatures(): PageFeatures {
   }
 
   // Count text indicators
-  const pageText = (document.body.textContent || '').toLowerCase();
+  const pageText = (document.body?.textContent || '').toLowerCase();
   const suspiciousKeywordsDetected: string[] = [];
 
   for (const keyword of SUSPICIOUS_KEYWORDS) {
@@ -134,7 +134,7 @@ export function extractPrivacyPolicyText(): string {
       return mainElement.textContent.trim().substring(0, 4000);
     }
 
-    const bodyText = (document.body.textContent || '').trim();
+    const bodyText = (document.body?.textContent || '').trim();
     if (bodyText) {
       return bodyText.substring(0, 4000);
     }

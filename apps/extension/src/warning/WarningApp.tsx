@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ShieldAlert, AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Shield, AlertOctagon } from 'lucide-react';
-import { WarningData } from '../types/warning';
+import { WarningBypassEntry, WarningData } from '../types/warning';
 import { sanitizeUrl } from '../utils/url';
 
 export const WARNING_EXPIRY_MS = 15 * 60 * 1000; // 15 minutes bounded lifetime
@@ -111,6 +111,12 @@ export default function WarningApp() {
     if (typeof chrome !== 'undefined' && chrome.tabs?.getCurrent) {
       chrome.tabs.getCurrent((tab) => {
         if (tab?.id && chrome.tabs?.update) {
+          const sanitizedBypassUrl = sanitizeUrl(data.targetUrl) || data.targetUrl;
+          const bypassEntry: WarningBypassEntry = {
+            url: sanitizedBypassUrl,
+            timestamp: Date.now(),
+          };
+          chrome.storage?.session?.set?.({ [`bypass_${tab.id}`]: bypassEntry })?.catch?.(() => {});
           chrome.tabs.update(tab.id, { url: data.targetUrl });
         } else {
           window.location.assign(data.targetUrl);
