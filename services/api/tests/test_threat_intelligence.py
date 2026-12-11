@@ -690,3 +690,86 @@ async def test_scenario_incomplete_scan_not_represented_as_safe_in_scan_service(
         "Threat intelligence checks could not be completed" in r
         for r in response.recommendations
     )
+
+
+@pytest.mark.asyncio
+async def test_api_keys_strip_whitespace_and_reject_placeholders():
+    gsb_clean = GoogleSafeBrowsingClient(api_key='  "test_gsb_key"  ')
+    assert gsb_clean.api_key == "test_gsb_key"
+
+    vt_clean = VirusTotalClient(api_key=" 'test_vt_key' ")
+    assert vt_clean.api_key == "test_vt_key"
+
+    gsb_placeholder = GoogleSafeBrowsingClient(api_key="your_google_safe_browsing_key")
+    assert gsb_placeholder.api_key is None
+
+    vt_placeholder = VirusTotalClient(api_key="your_virustotal_api_key")
+    assert vt_placeholder.api_key is None
+
+
+@pytest.mark.asyncio
+async def test_local_and_private_hosts_skip_external_lookups():
+    gsb = CountingMockGSBClient()
+    vt = CountingMockVTClient(
+        stats={"malicious": 0, "suspicious": 0, "total_flags": 0, "categories": []}
+    )
+    engine = ThreatIntelligenceEngine(gsb_client=gsb, vt_client=vt)
+
+    for host in ("localhost", "127.0.0.1", "192.168.1.50", "[::1]"):
+        report = await engine.lookup(f"http://{host}:3000/console", host)
+        assert report.data_completeness is True
+        assert all(s.status == "skipped_privacy" for s in report.sources)
+
+    assert gsb.call_count == 0
+    assert vt.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_l1_osint_cache_and_singleflight_prevent_vt_rate_limit_exhaustion():
+    import asyncio
+
+    gsb = CountingMockGSBClient()
+
+    class SlowVTClient(CountingMockVTClient):
+        async def lookup_domain(self, domain: str) -> dict:
+            self.call_count += 1
+            await asyncio.sleep(0.02)
+            return self.stats
+
+    vt = SlowVTClient(
+        stats={"malicious": 0, "suspicious": 0, "total_flags": 0, "categories": []}
+    )
+    engine = ThreatIntelligenceEngine(gsb_client=gsb, vt_client=vt)
+
+    # Concurrent hits to same domain coalesce into a single VT API request
+    r1, r2 = await asyncio.gather(
+        engine.lookup("https://vt-coalesce.com/a", "vt-coalesce.com"),
+        engine.lookup("https://vt-coalesce.com/b", "vt-coalesce.com"),
+    )
+    assert vt.call_count == 1
+    assert gsb.call_count == 2
+    assert r1.data_completeness is True
+    assert r2.data_completeness is True
+
+    # Subsequent hit to different URL on same domain uses L1 OSINT cache even without Redis
+    r3 = await engine.lookup("https://vt-coalesce.com/c", "vt-coalesce.com")
+    assert vt.call_count == 1
+    assert gsb.call_count == 3
+    assert r3.data_completeness is True
+
+
+def test_sanitize_exception_summary_handles_403_and_lookup_failed():
+    from src.engines.threat_intelligence.engine import _sanitize_exception_summary
+
+    assert (
+        _sanitize_exception_summary(
+            ThreatIntelUnavailableError("Google Safe Browsing returned HTTP 403")
+        )
+        == "Provider authentication failed"
+    )
+    assert (
+        _sanitize_exception_summary(
+            ThreatIntelUnavailableError("Google Safe Browsing lookup failed")
+        )
+        == "API call failed"
+    )

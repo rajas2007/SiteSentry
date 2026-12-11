@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
@@ -60,16 +61,16 @@ class ScanService:
                 await self._persist_scan(db, request, response, threat_intel=None)
             return response
 
-        # 2. Query external Threat Intelligence Feeds (Google Safe Browsing & VirusTotal)
-        threat_intel = await self.threat_intel_engine.lookup(
-            url=url_str,
-            domain=request.hostname,
-        )
-
-        # 3. Privacy Intelligence Analysis
-        privacy_intel = await self.privacy_engine.analyze(
-            raw_page_text=request.privacy_policy_text,
-            third_party_cookie_count=request.third_party_cookie_count,
+        # 2 & 3. Query Threat Intelligence Feeds and Privacy Intelligence concurrently
+        threat_intel, privacy_intel = await asyncio.gather(
+            self.threat_intel_engine.lookup(
+                url=url_str,
+                domain=request.hostname,
+            ),
+            self.privacy_engine.analyze(
+                raw_page_text=request.privacy_policy_text,
+                third_party_cookie_count=request.third_party_cookie_count,
+            ),
         )
 
         # 4. Run security engine to extract structural signals

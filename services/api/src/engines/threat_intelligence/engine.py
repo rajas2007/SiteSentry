@@ -1,6 +1,8 @@
 import asyncio
+import ipaddress
 import logging
-from typing import Literal
+import time
+from typing import Any, Literal
 
 import httpx
 
@@ -26,18 +28,50 @@ def _sanitize_exception_summary(exc: Exception) -> str:
         return "Lookup timed out"
     if "rate limit" in msg_lower or "429" in msg:
         return "Rate limit exceeded"
-    if "401" in msg or "unauthorized" in msg_lower:
+    if (
+        "401" in msg
+        or "403" in msg
+        or "unauthorized" in msg_lower
+        or "forbidden" in msg_lower
+    ):
         return "Provider authentication failed"
     if "connect" in msg_lower:
         return "Connection failed"
+    if "lookup failed" in msg_lower:
+        return "API call failed"
     return "Service unavailable"
+
+
+def _is_local_or_private_host(domain: str) -> bool:
+    """Return True for localhost, .local domains, and loopback/private/link-local IPs."""
+    host = domain.strip().lower().rstrip(".").strip("[]")
+    if not host:
+        return True
+    if host == "localhost" or host.endswith((".localhost", ".local")):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_unspecified
+            or ip.is_multicast
+        )
+    except ValueError:
+        return False
 
 
 class ThreatIntelligenceEngine:
     """Orchestrates queries to external OSINT and threat intelligence feeds,
 
-    normalizing findings into a UnifiedThreatObject and caching domain results in Redis.
+    normalizing findings into a UnifiedThreatObject and caching domain results in Redis
+    with an instance-scoped L1 in-memory TTL fallback to prevent VT rate-limit exhaustion.
     """
+
+    _L1_TTL_SECONDS = 900.0
+    _L1_MAX_ENTRIES = 512
 
     def __init__(
         self,
@@ -48,13 +82,83 @@ class ThreatIntelligenceEngine:
         self.gsb_client = gsb_client or GoogleSafeBrowsingClient()
         self.vt_client = vt_client or VirusTotalClient()
         self.cache = cache or get_cache()
+        self._l1_osint_cache: dict[str, tuple[float, UnifiedThreatObject]] = {}
+        self._vt_inflight: dict[str, asyncio.Future[Any]] = {}
+
+    def _get_l1_osint(self, domain_key: str) -> UnifiedThreatObject | None:
+        entry = self._l1_osint_cache.get(domain_key)
+        if not entry:
+            return None
+        expires_at, obj = entry
+        if time.monotonic() >= expires_at:
+            self._l1_osint_cache.pop(domain_key, None)
+            return None
+        return obj
+
+    def _set_l1_osint(self, domain_key: str, obj: UnifiedThreatObject) -> None:
+        if not obj.data_completeness:
+            return
+        if len(self._l1_osint_cache) >= self._L1_MAX_ENTRIES:
+            oldest_key = next(iter(self._l1_osint_cache), None)
+            if oldest_key is not None:
+                self._l1_osint_cache.pop(oldest_key, None)
+        self._l1_osint_cache[domain_key] = (
+            time.monotonic() + self._L1_TTL_SECONDS,
+            obj,
+        )
+
+    async def _lookup_vt_singleflight(self, domain_key: str, raw_domain: str) -> Any:
+        existing_future = self._vt_inflight.get(domain_key)
+        if existing_future is not None:
+            waiter_result = await existing_future
+            if isinstance(waiter_result, BaseException):
+                raise waiter_result
+            return waiter_result
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[Any] = loop.create_future()
+        self._vt_inflight[domain_key] = future
+        try:
+            result = await self.vt_client.lookup_domain(raw_domain)
+            if not future.done():
+                future.set_result(result)
+            return result
+        except Exception as exc:
+            if not future.done():
+                # Deliver exception cleanly to singleflight waiters without unhandled future errors
+                future.set_result(exc)
+            raise
+        finally:
+            self._vt_inflight.pop(domain_key, None)
 
     async def lookup(self, url: str, domain: str) -> UnifiedThreatObject:
         """Query external feeds with domain OSINT caching and per-URL GSB protection."""
-        vt_cached_obj: UnifiedThreatObject | None = None
+        if _is_local_or_private_host(domain):
+            return UnifiedThreatObject(
+                domain=domain,
+                confidence=0.90,
+                data_completeness=True,
+                sources=[
+                    ProviderStatus(
+                        provider="Google Safe Browsing",
+                        status="skipped_privacy",
+                        categories=[],
+                        summary="Local/private host; external lookup skipped",
+                    ),
+                    ProviderStatus(
+                        provider="VirusTotal",
+                        status="skipped_privacy",
+                        categories=[],
+                        summary="Local/private host; external lookup skipped",
+                    ),
+                ],
+            )
 
-        # 1. Check Redis OSINT cache for domain-level findings
-        if self.cache:
+        domain_key = domain.strip().lower().rstrip(".")
+        vt_cached_obj: UnifiedThreatObject | None = self._get_l1_osint(domain_key)
+
+        # 1. Check Redis OSINT cache for domain-level findings if L1 missed
+        if vt_cached_obj is None and self.cache:
             try:
                 cached = await self.cache.get_osint(domain)
                 if cached:
@@ -69,6 +173,7 @@ class ThreatIntelligenceEngine:
                     if not has_legacy_gsb and loaded.data_completeness:
                         logger.info("OSINT cache hit for domain: %s", domain)
                         vt_cached_obj = loaded
+                        self._set_l1_osint(domain_key, loaded)
             except (OSError, ValueError, TypeError, KeyError) as e:
                 logger.warning(
                     "OSINT cache read encountered an error: %s",
@@ -89,7 +194,9 @@ class ThreatIntelligenceEngine:
             else None
         )
         vt_coro = (
-            self.vt_client.lookup_domain(domain) if vt_cached_obj is None else None
+            self._lookup_vt_singleflight(domain_key, domain)
+            if vt_cached_obj is None
+            else None
         )
 
         gsb_results = None
@@ -262,7 +369,7 @@ class ThreatIntelligenceEngine:
             )
 
             # Cache VT-only domain intelligence if VT lookup was complete
-            if self.cache and vt_data_completeness:
+            if vt_data_completeness:
                 vt_domain_bl = (
                     ["VirusTotal"] if "VirusTotal" in blacklists_triggered else []
                 )
@@ -279,15 +386,17 @@ class ThreatIntelligenceEngine:
                     data_completeness=True,
                     sources=[vt_provider_status],
                 )
-                try:
-                    await self.cache.set_osint(
-                        domain, domain_cache_record.model_dump(mode="json")
-                    )
-                except (OSError, ValueError, TypeError) as e:
-                    logger.warning(
-                        "OSINT cache write encountered an error: %s",
-                        type(e).__name__,
-                    )
+                self._set_l1_osint(domain_key, domain_cache_record)
+                if self.cache:
+                    try:
+                        await self.cache.set_osint(
+                            domain, domain_cache_record.model_dump(mode="json")
+                        )
+                    except (OSError, ValueError, TypeError) as e:
+                        logger.warning(
+                            "OSINT cache write encountered an error: %s",
+                            type(e).__name__,
+                        )
 
         # 6. Synthesize combined report
         data_completeness = gsb_data_completeness and vt_data_completeness

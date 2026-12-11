@@ -404,3 +404,31 @@ def test_openai_privacy_provider_reads_key_from_settings(
     provider = OpenAIPrivacyProvider()
     assert provider.api_key == "sk-test-settings-key"
     get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_redis_cache_circuit_breaker_avoids_repeated_timeouts() -> None:
+    from unittest.mock import AsyncMock
+
+    from src.core.redis import RedisCache
+
+    cache = RedisCache(url="redis://127.0.0.1:1/0", cooldown_seconds=30.0)
+    mock_client = AsyncMock()
+    mock_client.ping = AsyncMock(side_effect=ConnectionError("Redis refused"))
+    cache._client = mock_client
+    import asyncio
+
+    cache._client_loop_id = id(asyncio.get_running_loop())
+
+    # Warm-up fails open and opens the circuit
+    healthy = await cache.warm_up()
+    assert healthy is False
+    assert cache._is_circuit_open() is True
+    assert mock_client.ping.await_count == 1
+
+    # Subsequent calls short-circuit immediately without touching Redis
+    assert await cache.get_analysis("test-key") is None
+    assert await cache.get_osint("example.com") is None
+    assert await cache.set_osint("example.com", {"ok": True}) is False
+    assert mock_client.get.await_count == 0
+    assert mock_client.set.await_count == 0

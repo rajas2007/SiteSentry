@@ -12,6 +12,7 @@ from src.api.analytics import router as analytics_router
 from src.api.analyze import router as analyze_router
 from src.core.config import get_settings
 from src.core.database import close_db, init_db
+from src.core.http_client import close_shared_http_clients
 from src.core.redis import get_cache
 
 logger = logging.getLogger(__name__)
@@ -35,8 +36,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.error("Cannot connect to %s database: %s", dialect, e)
             raise
         logger.warning("Database init warning (sqlite): %s", e)
+    # Probe Redis once cleanly so unavailable cache fails open without scanning stalls
+    await get_cache().warm_up()
+    logger.info(
+        "Threat intelligence providers configured: gsb=%s, vt=%s",
+        bool(settings.GOOGLE_SAFE_BROWSING_API_KEY),
+        bool(settings.VIRUSTOTAL_API_KEY),
+    )
     yield
     # Cleanup connection pools on shutdown
+    await close_shared_http_clients()
     await get_cache().close()
     await close_db()
 

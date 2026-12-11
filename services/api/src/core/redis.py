@@ -1,5 +1,7 @@
+import asyncio
 import json
 import logging
+import time
 from typing import Any, cast
 
 import redis.asyncio as aioredis
@@ -11,21 +13,62 @@ from src.utils.hashing import compute_analysis_cache_key
 logger = logging.getLogger(__name__)
 
 
+def _current_loop_id() -> int:
+    try:
+        return id(asyncio.get_running_loop())
+    except RuntimeError:
+        return 0
+
+
 class RedisCache:
-    def __init__(self, url: str | None = None) -> None:
+    def __init__(self, url: str | None = None, cooldown_seconds: float = 30.0) -> None:
         self.url = url or get_settings().REDIS_URL
+        self._cooldown_seconds = cooldown_seconds
         self._client: aioredis.Redis | None = None
+        self._client_loop_id: int | None = None
+        self._unhealthy_until: float = 0.0
+
+    def _is_circuit_open(self) -> bool:
+        return self._unhealthy_until > time.monotonic()
+
+    def _trip_circuit(self, reason: str) -> None:
+        if self._cooldown_seconds > 0:
+            was_healthy = not self._is_circuit_open()
+            self._unhealthy_until = time.monotonic() + self._cooldown_seconds
+            if was_healthy:
+                logger.info(
+                    "Redis unavailable (%s); failing open for %.0fs",
+                    reason,
+                    self._cooldown_seconds,
+                )
+        self._client = None
+        self._client_loop_id = None
 
     def _get_client(self) -> aioredis.Redis:
-        if self._client is None:
+        loop_id = _current_loop_id()
+        if self._client is None or self._client_loop_id != loop_id:
             self._client = aioredis.from_url(
                 self.url,
                 encoding="utf-8",
                 decode_responses=True,
-                socket_connect_timeout=2.0,
-                socket_timeout=2.0,
+                socket_connect_timeout=0.35,
+                socket_timeout=0.5,
             )
+            self._client_loop_id = loop_id
         return self._client
+
+    async def warm_up(self) -> bool:
+        """Probe Redis readiness once at startup so unavailable instances fail open immediately."""
+        if self._is_circuit_open():
+            return False
+        try:
+            client = self._get_client()
+            await cast(Any, client).ping()
+            self._unhealthy_until = 0.0
+            return True
+        except (RedisError, ConnectionError, TimeoutError, OSError) as e:
+            self._trip_circuit(type(e).__name__)
+            return False
 
     def _resolve_analysis_key(self, request_or_key: Any) -> str | None:
         """Resolve a cache key from either an explicit key string or a PageAnalysisRequest.
@@ -45,6 +88,8 @@ class RedisCache:
 
     async def get_analysis(self, request_or_key: Any) -> dict[str, Any] | None:
         """Retrieve cached analysis result for a request or key, returning None on miss, bypass, or error."""
+        if self._is_circuit_open():
+            return None
         try:
             key = self._resolve_analysis_key(request_or_key)
             if not key:
@@ -54,9 +99,11 @@ class RedisCache:
             raw = await client.get(key)
             if raw:
                 return cast(dict[str, Any], json.loads(raw))
-        except (RedisError, ConnectionError, OSError, json.JSONDecodeError) as e:
+        except (RedisError, ConnectionError, TimeoutError, OSError) as e:
+            self._trip_circuit(type(e).__name__)
+        except json.JSONDecodeError as e:
             logger.warning(
-                "Redis get_analysis failed, proceeding without cache: %s",
+                "Redis get_analysis failed decoding cached payload: %s",
                 type(e).__name__,
             )
         return None
@@ -68,6 +115,8 @@ class RedisCache:
         ttl: int | None = None,
     ) -> bool:
         """Cache analysis result for a request or key with a TTL in seconds."""
+        if self._is_circuit_open():
+            return False
         try:
             key = self._resolve_analysis_key(request_or_key)
             if not key:
@@ -78,8 +127,12 @@ class RedisCache:
             serialized = json.dumps(data)
             await client.set(key, serialized, ex=expire)
             return True
-        except (RedisError, ConnectionError, OSError, TypeError) as e:
-            logger.warning("Redis set_analysis failed: %s", type(e).__name__)
+        except (RedisError, ConnectionError, TimeoutError, OSError) as e:
+            self._trip_circuit(type(e).__name__)
+        except TypeError as e:
+            logger.warning(
+                "Redis set_analysis failed serializing payload: %s", type(e).__name__
+            )
         return False
 
     def _osint_key(self, domain: str) -> str:
@@ -87,15 +140,19 @@ class RedisCache:
 
     async def get_osint(self, domain: str) -> dict[str, Any] | None:
         """Retrieve cached OSINT threat intelligence for a domain."""
+        if self._is_circuit_open():
+            return None
         try:
             client = self._get_client()
             key = self._osint_key(domain)
             raw = await client.get(key)
             if raw:
                 return cast(dict[str, Any], json.loads(raw))
-        except (RedisError, ConnectionError, OSError, json.JSONDecodeError) as e:
+        except (RedisError, ConnectionError, TimeoutError, OSError) as e:
+            self._trip_circuit(type(e).__name__)
+        except json.JSONDecodeError as e:
             logger.warning(
-                "Redis get_osint failed, proceeding without cache: %s", type(e).__name__
+                "Redis get_osint failed decoding cached payload: %s", type(e).__name__
             )
         return None
 
@@ -106,14 +163,20 @@ class RedisCache:
         ttl: int = 86400,
     ) -> bool:
         """Cache OSINT threat intelligence for a domain (default TTL: 24h)."""
+        if self._is_circuit_open():
+            return False
         try:
             client = self._get_client()
             key = self._osint_key(domain)
             serialized = json.dumps(data)
             await client.set(key, serialized, ex=ttl)
             return True
-        except (RedisError, ConnectionError, OSError, TypeError) as e:
-            logger.warning("Redis set_osint failed: %s", type(e).__name__)
+        except (RedisError, ConnectionError, TimeoutError, OSError) as e:
+            self._trip_circuit(type(e).__name__)
+        except TypeError as e:
+            logger.warning(
+                "Redis set_osint failed serializing payload: %s", type(e).__name__
+            )
         return False
 
     async def close(self) -> None:
@@ -121,10 +184,11 @@ class RedisCache:
         if self._client is not None:
             try:
                 await self._client.aclose()
-            except (RedisError, ConnectionError, OSError) as e:
+            except (RedisError, ConnectionError, TimeoutError, OSError) as e:
                 logger.warning("Error closing Redis client: %s", type(e).__name__)
             finally:
                 self._client = None
+                self._client_loop_id = None
 
 
 _cache_instance: RedisCache | None = None
