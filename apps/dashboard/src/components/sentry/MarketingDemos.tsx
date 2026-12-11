@@ -230,11 +230,10 @@ export function CredentialProtectionDemo() {
           credentials.
         </p>
         <Link
-          href="/extension-preview"
-          
+          href="/console"
           className="mt-4 inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-analysis hover:text-heading"
         >
-          Explore the interactive extension preview
+          Try the live security console
           <ArrowRight className="h-4 w-4" aria-hidden="true" />
         </Link>
       </div>

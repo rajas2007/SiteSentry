@@ -13,7 +13,7 @@ export interface ScanHistoryItem {
 
 export interface ProviderStatus {
   provider: string;
-  status: 'clean' | 'detected' | 'unavailable';
+  status: 'clean' | 'detected' | 'unavailable' | 'skipped_privacy';
   categories: string[];
   summary: string;
 }
@@ -27,6 +27,7 @@ export interface DetailedScanResult {
   privacy_score?: number;
   domain_authority?: number;
   severity: 'low' | 'medium' | 'high';
+  verdict?: 'allow' | 'warn' | 'block';
   confidence: number;
   threat_category: string;
   recommendations: string[];

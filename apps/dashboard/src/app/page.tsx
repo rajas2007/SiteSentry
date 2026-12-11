@@ -82,7 +82,7 @@ export default function LandingPage() {
       </section>
 
       {/* The Challenge */}
-      <section className="border-b border-border/70" aria-labelledby="challenge-title">
+      <section id="product-experience" className="scroll-mt-24 border-b border-border/70" aria-labelledby="challenge-title">
         <div className="mx-auto max-w-[1360px] px-4 py-16 sm:px-6 lg:px-8 lg:py-24">
           <div className="grid gap-12 lg:grid-cols-2 lg:gap-16">
             <div>
@@ -130,7 +130,11 @@ export default function LandingPage() {
 
           <div className="mt-12 grid grid-cols-1 gap-x-8 gap-y-10 border-t border-border/60 pt-10 sm:grid-cols-2 lg:grid-cols-4 lg:pt-12">
             {signalAreas.map((area) => (
-              <div key={area.id} className="group relative flex flex-col items-start">
+              <div
+                key={area.id}
+                id={area.id === 'privacy' ? 'privacy' : undefined}
+                className="group relative flex scroll-mt-24 flex-col items-start"
+              >
                 <div className="mb-4 flex h-10 w-10 items-center justify-center rounded border border-border bg-secondary/50 text-analysis transition-colors group-hover:bg-secondary">
                   <area.icon className="h-5 w-5" aria-hidden="true" />
                 </div>

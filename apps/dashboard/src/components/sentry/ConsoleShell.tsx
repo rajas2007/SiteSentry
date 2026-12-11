@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import React, { useState } from 'react';
 import { LayoutGrid, History, BarChart3, Settings, Search, Sparkles } from 'lucide-react';
 import { BrandWordmark } from './primitives';
@@ -36,7 +37,9 @@ export function ConsoleShell({
     <div className="blueprint min-h-screen text-foreground lg:grid lg:grid-cols-[216px_minmax(0,1fr)]">
       <aside className="relative z-10 border-b border-border bg-background/85 text-primary-foreground lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:border-b-0 lg:border-r">
         <div className="flex min-h-[72px] items-center border-b border-border/70 px-4 py-3.5 lg:px-5 lg:py-5">
-          <BrandWordmark className="w-[156px] lg:w-[166px]" />
+          <Link href="/" aria-label="Site Sentry home" className="inline-flex items-center">
+            <BrandWordmark className="w-[156px] lg:w-[166px]" />
+          </Link>
           <div className="ml-2 flex items-center gap-1.5 text-[0.65rem] text-muted-foreground lg:hidden">
             <span className={`h-1.5 w-1.5 rounded-full ${isBackendConnected ? 'bg-safe' : 'bg-caution'}`} />
             {isBackendConnected ? 'Online' : 'Offline'}
@@ -63,7 +66,7 @@ export function ConsoleShell({
         <div className="mt-auto hidden border-t border-border/70 p-4 lg:block">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <span className={`h-2 w-2 rounded-full ${isBackendConnected ? 'bg-safe shadow-[0_0_8px_var(--safe)]' : 'bg-caution shadow-[0_0_8px_var(--caution)]'}`} />
-            <span>{isBackendConnected ? 'API & Redis Online' : 'Standalone Mode'}</span>
+            <span>{isBackendConnected ? 'API Connected' : 'Standalone Mode'}</span>
           </div>
         </div>
       </aside>

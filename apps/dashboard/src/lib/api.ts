@@ -73,7 +73,6 @@ export async function performLiveScan(targetUrl: string): Promise<DetailedScanRe
   }
 
   const isHttps = targetUrl.startsWith('https://');
-  const isSuspicious = targetUrl.includes('verify') || targetUrl.includes('phish') || targetUrl.includes('security-update') || targetUrl.includes('claim') || targetUrl.includes('free-gift') || targetUrl.includes('banking') || !isHttps;
   const isPrivacyAbuse = targetUrl.includes('shopping') || targetUrl.includes('deals') || targetUrl.includes('track');
 
   const payload = {

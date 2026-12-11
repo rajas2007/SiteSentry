@@ -33,7 +33,7 @@ export function PublicSiteLayout({ children }: { children: ReactNode }) {
 
           <nav aria-label="Main navigation" className="hidden items-center gap-6 lg:flex">
             {navLinks.map(({ hash, label }) => (
-              <Link key={hash} href="/"  className={linkClass}>
+              <Link key={hash} href={`/#${hash}`} className={linkClass}>
                 {label}
               </Link>
             ))}
@@ -59,11 +59,11 @@ export function PublicSiteLayout({ children }: { children: ReactNode }) {
               Menu
             </button>
             <Link
-              href="/extension-preview"
+              href="/console"
               className="inline-flex min-h-10 items-center gap-2 border border-analysis/55 bg-analysis px-3 text-xs font-semibold text-background transition-colors hover:bg-analysis/90 sm:px-4"
             >
-              <span className="hidden sm:inline">Explore preview</span>
-              <span className="sm:hidden">Preview</span>
+              <span className="hidden sm:inline">Open console</span>
+              <span className="sm:hidden">Console</span>
               <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
           </div>
@@ -79,8 +79,7 @@ export function PublicSiteLayout({ children }: { children: ReactNode }) {
               {navLinks.map(({ hash, label }) => (
                 <Link
                   key={hash}
-                  href="/"
-                  
+                  href={`/#${hash}`}
                   className="min-h-11 border-b border-border/60 py-3 text-sm text-heading"
                   onClick={() => setMenuOpen(false)}
                 >
@@ -122,8 +121,8 @@ function SiteFooter() {
           <h2 className="label-tech mb-3">Product</h2>
           <ul className="space-y-2.5">
             <li>
-              <Link href="/extension-preview" className={linkClass}>
-                Extension preview
+              <Link href="/#security" className={linkClass}>
+                Protection preview
               </Link>
             </li>
             <li>
