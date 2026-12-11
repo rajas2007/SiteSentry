@@ -38,51 +38,82 @@ export function extractPageFeatures(): PageFeatures {
   // PRIVACY BOUNDARY: Do NOT collect entered text, passwords, or actual form data.
   // Extract structural metadata only.
 
-  const forms = Array.from(document.querySelectorAll('form'));
+  const forms = document.forms;
+  const formCount = forms.length;
+  const maxFormsToInspect = Math.min(formCount, 50);
   let hasPasswordField = false;
   let hasLoginForm = false;
 
-  for (const form of forms) {
-    const inputs = Array.from(form.querySelectorAll('input'));
-    const hasPassword = inputs.some((i) => i.type.toLowerCase() === 'password');
-    if (hasPassword) hasPasswordField = true;
+  for (let fIdx = 0; fIdx < maxFormsToInspect; fIdx++) {
+    const form = forms[fIdx];
+    const inputs = form.getElementsByTagName('input');
+    const maxInputsToInspect = Math.min(inputs.length, 100);
+    let formHasPassword = false;
+    let formHasUsername = false;
 
-    // Simple heuristic for login form
-    const hasUsername = inputs.some(
-      (i) =>
-        ['text', 'email'].includes(i.type.toLowerCase()) &&
-        (i.name.toLowerCase().includes('user') ||
-          i.name.toLowerCase().includes('email') ||
-          i.id.toLowerCase().includes('user') ||
-          i.id.toLowerCase().includes('login'))
-    );
-
-    if (hasPassword && hasUsername) {
-      hasLoginForm = true;
+    for (let iIdx = 0; iIdx < maxInputsToInspect; iIdx++) {
+      const input = inputs[iIdx];
+      const inputType = (input.type || '').toLowerCase();
+      if (inputType === 'password') {
+        hasPasswordField = true;
+        formHasPassword = true;
+      } else if (inputType === 'text' || inputType === 'email') {
+        const inputName = (input.name || '').toLowerCase();
+        const inputId = (input.id || '').toLowerCase();
+        if (
+          inputName.includes('user') ||
+          inputName.includes('email') ||
+          inputId.includes('user') ||
+          inputId.includes('login')
+        ) {
+          formHasUsername = true;
+        }
+      }
+      if (formHasPassword && formHasUsername) {
+        hasLoginForm = true;
+        break;
+      }
     }
   }
 
-  // Count links
-  const links = Array.from(document.querySelectorAll('a'));
+  // Count links using live HTMLCollection & Blink-parsed anchor properties (bounded O(1))
+  const links = document.getElementsByTagName('a');
+  const maxLinksToInspect = Math.min(links.length, 500);
   let externalLinkCount = 0;
   const currentHostname = window.location.hostname;
-  for (const link of links) {
-    try {
-      const url = new URL(link.href);
-      if (url.hostname && url.hostname !== currentHostname) {
-        externalLinkCount++;
-      }
-    } catch {
-      // Invalid URL
+  for (let i = 0; i < maxLinksToInspect; i++) {
+    const link = links[i];
+    const rawHref = link.getAttribute('href');
+    if (
+      !rawHref ||
+      rawHref.startsWith('#') ||
+      rawHref.startsWith('?') ||
+      rawHref.startsWith('./') ||
+      rawHref.startsWith('../') ||
+      (rawHref.startsWith('/') && !rawHref.startsWith('//'))
+    ) {
+      continue;
+    }
+    const linkHostname = link.hostname;
+    if (
+      linkHostname &&
+      linkHostname !== currentHostname &&
+      (link.protocol === 'http:' || link.protocol === 'https:')
+    ) {
+      externalLinkCount++;
     }
   }
 
-  // Count text indicators
-  const pageText = (document.body?.textContent || '').toLowerCase();
+  // Count text indicators (bounded keyword sample avoids multi-MB lowercasing/scan stalls)
+  const rawBodyText = document.body?.textContent || '';
+  const pageTextLength = rawBodyText.length;
+  const pageTextSample = (
+    pageTextLength > 50000 ? rawBodyText.slice(0, 50000) : rawBodyText
+  ).toLowerCase();
   const suspiciousKeywordsDetected: string[] = [];
 
   for (const keyword of SUSPICIOUS_KEYWORDS) {
-    if (pageText.includes(keyword)) {
+    if (pageTextSample.includes(keyword)) {
       suspiciousKeywordsDetected.push(keyword);
     }
   }
@@ -94,13 +125,13 @@ export function extractPageFeatures(): PageFeatures {
   return {
     hasPasswordField,
     hasLoginForm,
-    formCount: forms.length,
+    formCount,
     externalLinkCount,
-    iframeCount: document.querySelectorAll('iframe').length,
-    scriptCount: document.querySelectorAll('script').length,
-    imageCount: document.querySelectorAll('img').length,
+    iframeCount: document.getElementsByTagName('iframe').length,
+    scriptCount: document.scripts.length,
+    imageCount: document.images.length,
     suspiciousKeywords: suspiciousKeywordsDetected,
-    pageTextLength: pageText.length,
+    pageTextLength,
     hasHttps: window.location.protocol === 'https:',
     hostnameLength: currentHostname.length,
     subdomainCount,

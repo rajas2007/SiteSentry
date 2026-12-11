@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ExtensionMessageResponse, PageAnalysisResponse } from '@site-sentry/shared-types';
-import { ExternalLink, Minus, Radar } from 'lucide-react';
+import { AlertTriangle, ExternalLink, Minus, Radar } from 'lucide-react';
 import { cn } from './utils';
 import { formatCategory, severityStyle, type Severity } from './sentry';
 import { Logo, PendingScoreDial, RiskMascot, ScoreRing } from './primitives';
@@ -27,23 +27,62 @@ export default function App() {
   const [analysis, setAnalysis] = useState<PageAnalysisResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pollRun, setPollRun] = useState(0);
 
   useEffect(() => {
-    chrome.runtime.sendMessage({ type: 'GET_CURRENT_ANALYSIS' }, (response: ExtensionMessageResponse) => {
-      setLoading(false);
-      if (chrome.runtime?.lastError) {
-        setError('Unable to communicate with Site Sentry background service.');
-        return;
+    let active = true;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    let attempts = 0;
+    const MAX_POLL_ATTEMPTS = 30;
+    const POLL_INTERVAL_MS = 400;
+
+    const queryStatus = () => {
+      chrome.runtime.sendMessage({ type: 'GET_CURRENT_ANALYSIS' }, (response: ExtensionMessageResponse) => {
+        if (!active) return;
+
+        if (chrome.runtime?.lastError) {
+          setLoading(false);
+          setError('Unable to communicate with Site Sentry background service.');
+          return;
+        }
+
+        if (response?.status === 'SUCCESS') {
+          setError(null);
+          setAnalysis(response.data);
+          setLoading(false);
+        } else if (response?.status === 'ERROR') {
+          setAnalysis(null);
+          setLoading(false);
+          setError(response.error);
+        } else if (attempts < MAX_POLL_ATTEMPTS) {
+          attempts += 1;
+          pollTimer = setTimeout(queryStatus, POLL_INTERVAL_MS);
+        } else {
+          setAnalysis(null);
+          setLoading(false);
+          setError('Scan timed out waiting for page telemetry. Retry to scan this page.');
+        }
+      });
+    };
+
+    queryStatus();
+
+    return () => {
+      active = false;
+      if (pollTimer !== undefined) {
+        clearTimeout(pollTimer);
       }
-      if (response?.status === 'SUCCESS') {
-        setAnalysis(response.data);
-      } else if (response?.status === 'ERROR') {
-        setError(response.error);
-      } else {
-        setError('No analysis available for this page.');
-      }
+    };
+  }, [pollRun]);
+
+  const handleRetryScan = () => {
+    setAnalysis(null);
+    setError(null);
+    setLoading(true);
+    chrome.runtime.sendMessage({ type: 'RETRY_CURRENT_SCAN' }, () => {
+      setPollRun((c) => c + 1);
     });
-  }, []);
+  };
 
   return (
     <div className="mx-auto flex h-[600px] w-full min-w-0 max-w-[380px] flex-col overflow-hidden border border-border bg-card shadow-[0_18px_48px_rgb(0_0_0/0.3)] max-sm:h-[600px] max-sm:min-h-[420px]">
@@ -74,9 +113,16 @@ export default function App() {
               <p className="text-base font-semibold text-heading">Analysis unavailable</p>
               <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{error}</p>
             </div>
+            <button
+              type="button"
+              onClick={handleRetryScan}
+              className="inline-flex min-h-9 items-center justify-center gap-1.5 border border-border bg-secondary px-4 text-xs font-medium text-heading transition-colors hover:bg-secondary/80"
+            >
+              Retry scan
+            </button>
           </div>
         )}
-        {!loading && !error && analysis && <Result data={analysis} />}
+        {!loading && !error && analysis && <Result data={analysis} onRetry={handleRetryScan} />}
       </div>
       <footer className="flex-none border-t border-border bg-background">
         {!loading && !error && analysis && (
@@ -95,9 +141,12 @@ export default function App() {
   );
 }
 
-function Result({ data }: { data: PageAnalysisResponse }) {
+function Result({ data, onRetry }: { data: PageAnalysisResponse; onRetry?: () => void }) {
   const severity = data.severity.toUpperCase() as Severity;
   const tone = severityStyle[severity];
+  const unavailableSources = (data.threat_intelligence?.sources || []).filter(
+    (source) => source.status === 'unavailable'
+  );
   
   const riskAtmosphereClass: Record<Severity, string> = {
     LOW: "risk-tone-low",
@@ -142,6 +191,39 @@ function Result({ data }: { data: PageAnalysisResponse }) {
       </section>
 
       <section className="px-4 py-3.5">
+        {unavailableSources.length > 0 && (
+          <div
+            role="status"
+            className="mb-3.5 border-l-2 border-caution bg-caution-soft/50 px-3 py-2.5 text-xs"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-caution" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="font-semibold text-caution">Threat intelligence API call failed</p>
+                  <ul className="mt-1 space-y-0.5 text-[11px] text-foreground">
+                    {unavailableSources.map((source, idx) => (
+                      <li key={idx}>
+                        <span className="font-medium text-heading">{source.provider}:</span>{' '}
+                        {source.summary}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+              {onRetry && (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="shrink-0 border border-caution/40 bg-background/60 px-2 py-1 text-[10px] font-medium text-caution transition-colors hover:bg-caution/10"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <SectionTitle>Why this result?</SectionTitle>
         <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
           {data.factors.length > 0
@@ -161,7 +243,7 @@ function Result({ data }: { data: PageAnalysisResponse }) {
           </ul>
         )}
 
-        <details className="mt-4 border-t border-border/65 pt-3">
+        <details open={unavailableSources.length > 0} className="mt-4 border-t border-border/65 pt-3">
           <summary className="cursor-pointer text-xs font-semibold text-heading marker:text-analysis">
             Threat intelligence and technical details
           </summary>
@@ -177,7 +259,20 @@ function Result({ data }: { data: PageAnalysisResponse }) {
                     <div key={i} className="contents">
                       <dt className="text-muted-foreground">{source.provider}</dt>
                       <dd className="max-w-[145px] text-right font-mono text-[10px] text-heading">
-                        <span className={cn("mr-2", source.status === 'detected' ? 'text-danger' : source.status === 'clean' ? 'text-safe' : 'text-muted-foreground')}>{source.status.toUpperCase()}</span>
+                        <span
+                          className={cn(
+                            "mr-2",
+                            source.status === 'detected'
+                              ? 'text-danger'
+                              : source.status === 'clean'
+                                ? 'text-safe'
+                                : source.status === 'unavailable'
+                                  ? 'text-caution'
+                                  : 'text-muted-foreground'
+                          )}
+                        >
+                          {source.status.toUpperCase()}
+                        </span>
                         {source.summary}
                       </dd>
                     </div>

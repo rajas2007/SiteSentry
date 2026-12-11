@@ -17,6 +17,15 @@ export const analysisErrors = new Map<number, string>();
 // Request generation counter per tab to guard against out-of-order stale requests
 export const tabGenerations = new Map<number, number>();
 
+// Track last known sanitized URL per tab for reload/navigation invalidation
+export const tabLastUrls = new Map<number, string>();
+
+// Track active in-flight requests per tab to deduplicate simultaneous identical URL scans
+export const inFlightRequests = new Map<
+  number,
+  { url: string; promise: Promise<ExtensionMessageResponse> }
+>();
+
 // Active warning IDs associated with tabs for prompt cleanup on tab close
 export const tabWarnings = new Map<number, Set<string>>();
 
@@ -146,6 +155,31 @@ export async function handleBlockVerdict(
   }
 }
 
+function setScanningBadge(tabId: number): void {
+  try {
+    chrome.action?.setBadgeBackgroundColor?.({ tabId, color: '#94a3b8' });
+    chrome.action?.setBadgeText?.({ tabId, text: '...' });
+  } catch {
+    // Ignore badge failures on closing/unavailable tabs
+  }
+}
+
+function clearTabState(tabId: number, clearBadge = false): void {
+  tabGenerations.set(tabId, (tabGenerations.get(tabId) || 0) + 1);
+  analysisState.delete(tabId);
+  analysisErrors.delete(tabId);
+  inFlightRequests.delete(tabId);
+  tabLastUrls.delete(tabId);
+  chrome.storage.session.remove(storageKey(tabId)).catch(() => {});
+  if (clearBadge) {
+    try {
+      chrome.action?.setBadgeText?.({ tabId, text: '' });
+    } catch {
+      // Ignore badge failures on closed tabs
+    }
+  }
+}
+
 chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendResponse) => {
   if (message.type === 'ANALYZE_PAGE') {
     const tabId = sender.tab?.id;
@@ -154,16 +188,31 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
       return;
     }
 
+    const sanitizedPayloadUrl = sanitizeUrl(message.payload.url) || message.payload.url;
+
+    // Coalesce duplicate simultaneous requests for the exact same sanitized URL on this tab
+    const existingFlight = inFlightRequests.get(tabId);
+    if (existingFlight && existingFlight.url === sanitizedPayloadUrl) {
+      existingFlight.promise
+        .then((res) => sendResponse(res))
+        .catch(() => sendResponse({ status: 'ERROR', error: 'Analysis failed' } as ExtensionMessageResponse));
+      return true;
+    }
+
     const requestGen = (tabGenerations.get(tabId) || 0) + 1;
     tabGenerations.set(tabId, requestGen);
+    tabLastUrls.set(tabId, sanitizedPayloadUrl);
+    analysisErrors.delete(tabId);
 
-    // Process asynchronously
-    submitAnalysis(message.payload)
+    if (!analysisState.has(tabId)) {
+      setScanningBadge(tabId);
+    }
+
+    const analysisPromise: Promise<ExtensionMessageResponse> = submitAnalysis(message.payload)
       .then(async (data) => {
         // Stale request guard: if a newer analysis request started for this tab, discard
         if (tabGenerations.get(tabId) !== requestGen) {
-          sendResponse({ status: 'SUCCESS', data } as ExtensionMessageResponse);
-          return;
+          return { status: 'SUCCESS', data } as ExtensionMessageResponse;
         }
 
         analysisErrors.delete(tabId);
@@ -174,8 +223,6 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
         } catch (storageError) {
           console.warn(`[Site Sentry] Failed to persist analysis to session storage for tab ${tabId}:`, storageError);
         }
-
-        sendResponse({ status: 'SUCCESS', data } as ExtensionMessageResponse);
 
         // Update badge based on severity
         let color = '#94a3b8'; // slate
@@ -190,15 +237,16 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
         // ADR-005: Redirect to extension-origin warning page ONLY on action === 'block'
         // unless the user explicitly confirmed bypass for this exact sanitized URL on this tab.
         if (data.decision?.action === 'block') {
-          if (await isTabUrlBypassed(tabId, message.payload.url)) {
-            return;
+          if (!(await isTabUrlBypassed(tabId, message.payload.url))) {
+            await handleBlockVerdict(tabId, message.payload, data, requestGen);
           }
-          await handleBlockVerdict(tabId, message.payload, data, requestGen);
         }
+
+        return { status: 'SUCCESS', data } as ExtensionMessageResponse;
       })
       .catch((error) => {
         if (tabGenerations.get(tabId) !== requestGen) {
-          return;
+          return { status: 'ERROR', error: error?.message || 'Stale request failed' } as ExtensionMessageResponse;
         }
         const errMessage = error?.message || 'Unknown error';
         analysisState.delete(tabId);
@@ -216,15 +264,24 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
           console.warn(`[Site Sentry] Failed to set error badge for tab ${tabId}:`, badgeErr);
         }
 
-        sendResponse({ status: 'ERROR', error: errMessage } as ExtensionMessageResponse);
+        return { status: 'ERROR', error: errMessage } as ExtensionMessageResponse;
+      })
+      .finally(() => {
+        if (tabGenerations.get(tabId) === requestGen) {
+          inFlightRequests.delete(tabId);
+        }
       });
+
+    inFlightRequests.set(tabId, { url: sanitizedPayloadUrl, promise: analysisPromise });
+    analysisPromise.then((res) => sendResponse(res));
 
     return true; // Keep message channel open for async response
   }
 
   if (message.type === 'GET_CURRENT_ANALYSIS') {
     chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
-      const tabId = tabs[0]?.id;
+      const tab = tabs[0];
+      const tabId = tab?.id;
       if (!tabId) {
         sendResponse({ status: 'PENDING' } as ExtensionMessageResponse);
         return;
@@ -259,28 +316,82 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
         return;
       }
 
+      // If scan is already in flight, return PENDING so the popup continues polling smoothly
+      if (inFlightRequests.has(tabId)) {
+        sendResponse({ status: 'PENDING' } as ExtensionMessageResponse);
+        return;
+      }
+
+      const tabUrl = tab?.url;
+      if (tabUrl) {
+        const isHttp = tabUrl.startsWith('http://') || tabUrl.startsWith('https://');
+        if (!isHttp) {
+          sendResponse({
+            status: 'ERROR',
+            error: 'Site Sentry scans HTTP and HTTPS web pages.',
+          } as ExtensionMessageResponse);
+          return;
+        }
+
+        // Active HTTP(S) tab has no cached result or active request yet (e.g., pre-existing tab):
+        // ask content script to run a scan right away while popup polls cleanly.
+        try {
+          chrome.tabs.sendMessage?.(tabId, { type: 'TRIGGER_SCAN' })?.catch?.(() => {});
+        } catch {
+          // Ignore sendMessage failures if content script is not ready yet
+        }
+      }
+
       sendResponse({ status: 'PENDING' } as ExtensionMessageResponse);
     });
     return true; // Keep channel open
   }
+
+  if (message.type === 'RETRY_CURRENT_SCAN') {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const tab = tabs[0];
+      const tabId = tab?.id;
+      if (tabId) {
+        analysisErrors.delete(tabId);
+        analysisState.delete(tabId);
+        inFlightRequests.delete(tabId);
+        chrome.storage.session.remove(storageKey(tabId)).catch(() => {});
+        setScanningBadge(tabId);
+        try {
+          chrome.tabs.sendMessage?.(tabId, { type: 'TRIGGER_SCAN' })?.catch?.(() => {});
+        } catch {
+          // Ignore sendMessage failures if content script unavailable
+        }
+      }
+      sendResponse({ status: 'PENDING' } as ExtensionMessageResponse);
+    });
+    return true;
+  }
 });
 
-// Clear stale analysis state when navigating to non-HTTP(S) internal pages
+// Clear stale analysis state during navigation / non-HTTP internal pages so badges & popups never show stale results
 chrome.tabs.onUpdated?.addListener?.((tabId, changeInfo) => {
-  if (!changeInfo.url) return;
-  const url = changeInfo.url;
-  const isHttp = url.startsWith('http://') || url.startsWith('https://');
-  const isWarningPage = url.startsWith(chrome.runtime.getURL('pages/warning.html'));
-  if (!isHttp && !isWarningPage) {
-    tabGenerations.set(tabId, (tabGenerations.get(tabId) || 0) + 1);
-    analysisState.delete(tabId);
-    analysisErrors.delete(tabId);
-    chrome.storage.session.remove(storageKey(tabId)).catch(() => {});
-    try {
-      chrome.action.setBadgeText({ tabId, text: '' });
-    } catch {
-      // Ignore badge clear failures on closed/invalid tabs
+  if (changeInfo.url) {
+    const url = changeInfo.url;
+    const isHttp = url.startsWith('http://') || url.startsWith('https://');
+    const isWarningPage = url.startsWith(chrome.runtime.getURL('pages/warning.html'));
+    if (!isHttp && !isWarningPage) {
+      clearTabState(tabId, true);
+      return;
     }
+
+    const nextSanitizedUrl = sanitizeUrl(url);
+    const prevSanitizedUrl = tabLastUrls.get(tabId);
+    if (nextSanitizedUrl && prevSanitizedUrl && nextSanitizedUrl !== prevSanitizedUrl) {
+      clearTabState(tabId, false);
+      setScanningBadge(tabId);
+    }
+    return;
+  }
+
+  if (changeInfo.status === 'loading') {
+    clearTabState(tabId, false);
+    setScanningBadge(tabId);
   }
 });
 
@@ -289,6 +400,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   tabGenerations.delete(tabId);
   analysisState.delete(tabId);
   analysisErrors.delete(tabId);
+  inFlightRequests.delete(tabId);
+  tabLastUrls.delete(tabId);
 
   // 1. Remove analysis_${tabId} and bypass_${tabId}
   chrome.storage.session.remove(storageKey(tabId)).catch((error) => {

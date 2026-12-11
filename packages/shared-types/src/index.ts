@@ -62,6 +62,12 @@ export type ExtensionMessage =
     }
   | {
       type: "GET_CURRENT_ANALYSIS";
+    }
+  | {
+      type: "RETRY_CURRENT_SCAN";
+    }
+  | {
+      type: "TRIGGER_SCAN";
     };
 
 export type ExtensionMessageResponse =

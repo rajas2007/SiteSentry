@@ -23,6 +23,7 @@ interface ChromeMock {
     query: Mock;
     get: Mock;
     update: Mock;
+    sendMessage?: Mock;
     onRemoved: {
       addListener: Mock;
     };
@@ -133,6 +134,7 @@ describe('Background Service Worker Persistence and ADR-005 Warnings', () => {
         query: vi.fn(),
         get: vi.fn(async (tabId: number) => ({ id: tabId, url: 'https://threat-site.com/login' })),
         update: vi.fn(async () => ({})),
+        sendMessage: vi.fn(async () => ({})),
         onRemoved: {
           addListener: vi.fn((fn) => {
             tabRemovedListener = fn;
@@ -968,6 +970,97 @@ describe('Background Service Worker Persistence and ADR-005 Warnings', () => {
 
       expect(sessionStorageStore['analysis_1011']).toBeUndefined();
       expect(chromeMock.action.setBadgeText).toHaveBeenCalledWith({ tabId: 1011, text: '' });
+    });
+
+    it('coalesces duplicate simultaneous ANALYZE_PAGE triggers for the same sanitized URL', async () => {
+      let resolveFlight!: (res: PageAnalysisResponse) => void;
+      const pendingPromise = new Promise<PageAnalysisResponse>((res) => {
+        resolveFlight = res;
+      });
+      vi.mocked(submitAnalysis).mockReturnValueOnce(pendingPromise);
+
+      const cb1 = vi.fn();
+      const cb2 = vi.fn();
+
+      const payload = {
+        url: 'https://example.com/same?token=abc',
+        title: 'Same',
+        hostname: 'example.com',
+        features: dummyFeatures,
+      };
+
+      messageListener({ type: 'ANALYZE_PAGE', payload }, { tab: { id: 1012 } }, cb1);
+      messageListener({ type: 'ANALYZE_PAGE', payload }, { tab: { id: 1012 } }, cb2);
+
+      // Should only execute one backend API call
+      expect(submitAnalysis).toHaveBeenCalledTimes(1);
+
+      resolveFlight(sampleResponse);
+
+      await vi.waitFor(() => {
+        expect(cb1).toHaveBeenCalledWith({ status: 'SUCCESS', data: sampleResponse });
+        expect(cb2).toHaveBeenCalledWith({ status: 'SUCCESS', data: sampleResponse });
+      });
+    });
+
+    it('returns explicit ERROR for unsupported non-HTTP active tab URL and supports RETRY_CURRENT_SCAN', async () => {
+      chromeMock.tabs.query.mockImplementationOnce(
+        (_opts: unknown, cb: (tabs: Array<{ id?: number; url?: string }>) => void) => {
+          cb([{ id: 1013, url: 'chrome://extensions' }]);
+        }
+      );
+
+      const cbUnsupported = vi.fn();
+      messageListener({ type: 'GET_CURRENT_ANALYSIS' }, {}, cbUnsupported);
+
+      await vi.waitFor(() => {
+        expect(cbUnsupported).toHaveBeenCalledWith({
+          status: 'ERROR',
+          error: 'Site Sentry scans HTTP and HTTPS web pages.',
+        });
+      });
+
+      chromeMock.tabs.query.mockImplementationOnce(
+        (_opts: unknown, cb: (tabs: Array<{ id?: number; url?: string }>) => void) => {
+          cb([{ id: 1014, url: 'https://retry-example.com' }]);
+        }
+      );
+
+      const cbRetry = vi.fn();
+      messageListener({ type: 'RETRY_CURRENT_SCAN' }, {}, cbRetry);
+
+      await vi.waitFor(() => {
+        expect(cbRetry).toHaveBeenCalledWith({ status: 'PENDING' });
+      });
+      expect(chromeMock.tabs.sendMessage).toHaveBeenCalledWith(1014, { type: 'TRIGGER_SCAN' });
+    });
+
+    it('clears cached analysis and shows scanning badge when navigating to a new HTTP URL', async () => {
+      vi.mocked(submitAnalysis).mockResolvedValueOnce(sampleResponse);
+      const sendAnalyzeResponse = vi.fn();
+
+      messageListener(
+        {
+          type: 'ANALYZE_PAGE',
+          payload: {
+            url: 'https://first-page.example.com',
+            title: 'First',
+            hostname: 'first-page.example.com',
+            features: dummyFeatures,
+          },
+        },
+        { tab: { id: 1015 } },
+        sendAnalyzeResponse
+      );
+
+      await vi.waitFor(() => {
+        expect(sessionStorageStore['analysis_1015']).toEqual(sampleResponse);
+      });
+
+      tabUpdatedListener(1015, { url: 'https://second-page.example.com' });
+
+      expect(sessionStorageStore['analysis_1015']).toBeUndefined();
+      expect(chromeMock.action.setBadgeText).toHaveBeenCalledWith({ tabId: 1015, text: '...' });
     });
   });
 });

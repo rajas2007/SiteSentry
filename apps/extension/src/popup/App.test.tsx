@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import App from './App';
 import { ExtensionMessageResponse } from '@site-sentry/shared-types';
@@ -105,5 +105,122 @@ describe('App component', () => {
 
     expect(screen.queryByText('Google Safe Browsing')).not.toBeInTheDocument();
     expect(screen.getByText('Connection is encrypted')).toBeInTheDocument();
+  });
+
+  it('keeps showing analyzing indicator while PENDING and resolves when scan finishes', async () => {
+    const successResponse: ExtensionMessageResponse = {
+      status: 'SUCCESS',
+      data: {
+        analysis_id: 'poll-1',
+        score: 92,
+        severity: 'low',
+        confidence: 0.9,
+        threat_category: 'safe',
+        recommendations: ['Safe to browse'],
+        factors: ['Connection is encrypted'],
+        decision: {
+          action: 'allow',
+          severity: 'low',
+          ui: { color: 'emerald' },
+        },
+      },
+    };
+
+    let callCount = 0;
+    vi.mocked(global.chrome.runtime.sendMessage).mockImplementation((...args: unknown[]) => {
+      const cb = args[args.length - 1] as (res: ExtensionMessageResponse) => void;
+      callCount++;
+      cb(callCount === 1 ? { status: 'PENDING' } : successResponse);
+      return Promise.resolve();
+    });
+
+    render(<App />);
+
+    expect(screen.getByText('Analyzing this page...')).toBeInTheDocument();
+
+    await waitFor(
+      () => {
+        expect(screen.getByText('Why this result?')).toBeInTheDocument();
+      },
+      { timeout: 2000 }
+    );
+    expect(callCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it('triggers RETRY_CURRENT_SCAN when clicking Retry scan button on error view', async () => {
+    const calls: string[] = [];
+    vi.mocked(global.chrome.runtime.sendMessage).mockImplementation((...args: unknown[]) => {
+      const msg = args[0] as { type: string };
+      calls.push(msg.type);
+      const cb = args[args.length - 1] as (res: ExtensionMessageResponse) => void;
+      if (msg.type === 'GET_CURRENT_ANALYSIS') {
+        cb({ status: 'ERROR', error: 'Temporary failure' });
+      } else {
+        cb({ status: 'PENDING' });
+      }
+      return Promise.resolve();
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Temporary failure')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry scan/i }));
+
+    await waitFor(() => {
+      expect(calls).toContain('RETRY_CURRENT_SCAN');
+    });
+  });
+
+  it('displays visible failed API call banner and expands TI details when a provider is unavailable', async () => {
+    const partialResponse: ExtensionMessageResponse = {
+      status: 'SUCCESS',
+      data: {
+        analysis_id: 'api-fail-1',
+        score: 100,
+        severity: 'medium',
+        confidence: 0.7,
+        threat_category: 'inconclusive',
+        recommendations: ['Threat intelligence checks could not be completed; exercise caution on this site.'],
+        factors: ['Threat intelligence data is incomplete or unavailable'],
+        decision: {
+          action: 'warn',
+          severity: 'medium',
+          ui: { color: 'amber' },
+        },
+        threat_intelligence: {
+          sources: [
+            {
+              provider: 'Google Safe Browsing',
+              status: 'clean',
+              categories: [],
+              summary: 'No threats found',
+            },
+            {
+              provider: 'VirusTotal',
+              status: 'unavailable',
+              categories: [],
+              summary: 'Rate limit exceeded',
+            },
+          ],
+        },
+      },
+    };
+
+    vi.mocked(global.chrome.runtime.sendMessage).mockImplementation((...args: unknown[]) => {
+      const cb = args[args.length - 1] as (res: ExtensionMessageResponse) => void;
+      cb(partialResponse);
+      return Promise.resolve();
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Threat intelligence API call failed')).toBeInTheDocument();
+    });
+    expect(screen.getAllByText(/Rate limit exceeded/).length).toBeGreaterThan(0);
+    expect(screen.getByText('UNAVAILABLE')).toBeInTheDocument();
   });
 });

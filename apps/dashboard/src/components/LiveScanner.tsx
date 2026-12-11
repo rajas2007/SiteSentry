@@ -236,12 +236,33 @@ export default function LiveScanner({ onScanComplete, onInspect }: LiveScannerPr
           </div>
 
           <div className="stagger-item stagger-5 mt-2 grid grid-cols-1 gap-3 border-t border-border/50 pt-3 sm:grid-cols-2">
+            {(() => {
+              const tiSources = lastResult.threat_intelligence?.sources || [];
+              const failedSources = tiSources.filter((s) => s.status === 'unavailable');
+              if (failedSources.length > 0) {
+                return (
+                  <div className="flex items-center gap-2 text-[11px] text-caution">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-caution" />
+                    <span>
+                      API call failed:{' '}
+                      {failedSources.map((s) => `${s.provider} (${s.summary})`).join(', ')}
+                    </span>
+                  </div>
+                );
+              }
+              const summaryText =
+                tiSources.length > 0
+                  ? tiSources.map((s) => `${s.provider}: ${s.summary}`).join(' · ')
+                  : 'Safe browsing verified';
+              return (
+                <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                  <Server className="h-3.5 w-3.5 shrink-0 text-analysis" />
+                  <span>OSINT: {summaryText}</span>
+                </div>
+              );
+            })()}
             <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-              <Server className="h-3.5 w-3.5 text-analysis" />
-              <span>OSINT: {lastResult.threat_intelligence?.sources?.[0]?.summary || 'Safe browsing verified'}</span>
-            </div>
-            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-              <Cpu className="h-3.5 w-3.5 text-analysis" />
+              <Cpu className="h-3.5 w-3.5 shrink-0 text-analysis" />
               <span>Factors: {lastResult.factors?.[0] || 'Standard payload verified'}</span>
             </div>
           </div>

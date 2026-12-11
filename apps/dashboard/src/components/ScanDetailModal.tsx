@@ -153,12 +153,28 @@ export default function ScanDetailModal({ scan, onClose }: ScanDetailModalProps)
                   <Radar className="h-3.5 w-3.5 text-analysis" aria-hidden="true" />
                   Threat intelligence
                 </h4>
+                {scan.threat_intelligence.sources.some((s) => s.status === 'unavailable') && (
+                  <p className="mb-3 border-l-2 border-caution bg-caution-soft/45 px-2.5 py-1.5 text-[11px] font-medium text-caution">
+                    Threat intelligence API call failed for one or more providers.
+                  </p>
+                )}
                 <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-3 text-xs">
                   {scan.threat_intelligence.sources.map((source, i) => (
                     <div key={i} className="contents">
                       <dt className="text-muted-foreground">{source.provider}</dt>
                       <dd className="max-w-[180px] text-right font-mono text-[10px] text-heading">
-                        <span className={cn("mr-2", source.status === 'detected' ? 'text-danger' : source.status === 'clean' ? 'text-safe' : 'text-muted-foreground')}>
+                        <span
+                          className={cn(
+                            "mr-2",
+                            source.status === 'detected'
+                              ? 'text-danger'
+                              : source.status === 'clean'
+                                ? 'text-safe'
+                                : source.status === 'unavailable'
+                                  ? 'text-caution'
+                                  : 'text-muted-foreground'
+                          )}
+                        >
                           {source.status.toUpperCase()}
                         </span>
                         <span className="block mt-0.5 text-muted-foreground truncate">{source.summary}</span>

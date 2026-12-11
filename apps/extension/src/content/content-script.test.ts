@@ -203,4 +203,18 @@ describe('Content Script ADR-005 Compliance and Privacy', () => {
     expect(document.body.children.length).toBe(initialChildCount);
     expect(document.getElementById('site-sentry-inconclusive-banner-host')).toBeNull();
   });
+
+  it('retries sendMessage when background service worker wakes from cold start', async () => {
+    chromeMock.runtime.sendMessage
+      .mockRejectedValueOnce(new Error('Could not establish connection. Receiving end does not exist.'))
+      .mockResolvedValueOnce({
+        status: 'SUCCESS',
+        data: mockInconclusiveResponse,
+      });
+
+    const { analyzeCurrentPage } = await import('./content-script');
+    await analyzeCurrentPage();
+
+    expect(chromeMock.runtime.sendMessage).toHaveBeenCalledTimes(2);
+  });
 });

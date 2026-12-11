@@ -140,4 +140,17 @@ describe('Privacy Extractor', () => {
   it('should return undefined for third party cookie count to avoid faking data', () => {
     expect(getThirdPartyCookieCount()).toBeUndefined();
   });
+
+  it('counts external HTTP/HTTPS links accurately and handles invalid or null bodies safely', () => {
+    document.body.innerHTML = `
+      <a href="https://external.org/path">External 1</a>
+      <a href="https://example.com/internal">Internal</a>
+      <a href="javascript:void(0)">JS</a>
+      <a href="/relative">Relative</a>
+      <a href="https://sub.external.net">External 2</a>
+    `;
+
+    const features = extractPageFeatures();
+    expect(features.externalLinkCount).toBe(2);
+  });
 });
