@@ -386,3 +386,21 @@ async def test_persist_scan_privacy_penalty(setup_database: object) -> None:
             assert db_scan is not None
             assert db_scan.final_privacy_score == data["score"]
             assert int(db_scan.final_privacy_score) <= 80
+
+
+def test_openai_privacy_provider_reads_key_from_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.core.config import Settings, get_settings
+    from src.engines.privacy.llm_provider import OpenAIPrivacyProvider
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    get_settings.cache_clear()
+    monkeypatch.setattr(
+        "src.engines.privacy.llm_provider.get_settings",
+        lambda: Settings(OPENAI_API_KEY="sk-test-settings-key"),
+    )
+
+    provider = OpenAIPrivacyProvider()
+    assert provider.api_key == "sk-test-settings-key"
+    get_settings.cache_clear()

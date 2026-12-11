@@ -59,6 +59,8 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
 
 async def init_db() -> None:
     """Create all tables if they do not exist."""
+    import src.models  # noqa: F401 - register all ORM models on Base.metadata
+
     engine = get_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

@@ -31,9 +31,10 @@ class Settings(BaseSettings):
 
     SECRET_KEY: str = "default_development_secret"
 
-    # Threat Intelligence API Keys & timeouts
+    # Threat Intelligence & Privacy AI API Keys & timeouts
     GOOGLE_SAFE_BROWSING_API_KEY: str | None = None
     VIRUSTOTAL_API_KEY: str | None = None
+    OPENAI_API_KEY: str | None = None
     THREAT_INTEL_TIMEOUT_SECONDS: float = 2.5
 
     # CORS origins (comma-separated, e.g. "https://dashboard.example.com,chrome-extension://<id>")

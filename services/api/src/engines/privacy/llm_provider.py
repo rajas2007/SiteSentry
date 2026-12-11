@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 
 import httpx
 
+from src.core.config import get_settings
 from src.engines.privacy.schemas import LLMPrivacyResponse
 
 logger = logging.getLogger(__name__)
@@ -18,7 +19,9 @@ class PrivacyAnalysisProvider(ABC):
 
 class OpenAIPrivacyProvider(PrivacyAnalysisProvider):
     def __init__(self, api_key: str | None = None) -> None:
-        self.api_key = api_key or os.environ.get("OPENAI_API_KEY")
+        self.api_key = (
+            api_key or os.environ.get("OPENAI_API_KEY") or get_settings().OPENAI_API_KEY
+        )
 
     async def analyze_policy(self, text: str) -> LLMPrivacyResponse | None:
         if not self.api_key:
