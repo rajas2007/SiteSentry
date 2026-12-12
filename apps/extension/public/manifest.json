@@ -28,6 +28,11 @@
     "tabs"
   ],
   "host_permissions": [
-    "http://localhost:8000/*"
+    "http://localhost:8000/*",
+    "https://sitesentry.tail3b0fa1.ts.net/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost:*/*"
   ]
 }

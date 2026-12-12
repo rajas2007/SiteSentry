@@ -1,7 +1,5 @@
 import { PageAnalysisRequest, PageAnalysisResponse } from '@site-sentry/shared-types';
-
-// Default to local FastAPI server in development; Vite replaces VITE_API_BASE_URL during production builds.
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+import { getConnectionSettings } from '../utils/connectionSettings';
 
 const REQUEST_TIMEOUT_MS = 10000;
 const RETRY_DELAY_MS = 250;
@@ -28,7 +26,8 @@ async function fetchWithTimeout(
 }
 
 export async function submitAnalysis(request: PageAnalysisRequest): Promise<PageAnalysisResponse> {
-  const endpoint = `${API_BASE_URL}/api/v1/analyze`;
+  const { apiBaseUrl } = await getConnectionSettings();
+  const endpoint = `${apiBaseUrl}/api/v1/analyze`;
   const init: RequestInit = {
     method: 'POST',
     headers: {

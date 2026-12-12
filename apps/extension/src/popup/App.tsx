@@ -1,9 +1,20 @@
 import { useEffect, useState } from 'react';
 import { ExtensionMessageResponse, PageAnalysisResponse } from '@site-sentry/shared-types';
-import { AlertTriangle, ExternalLink, Minus, Radar } from 'lucide-react';
+import { AlertTriangle, ExternalLink, Minus, Radar, Settings, X } from 'lucide-react';
 import { cn } from './utils';
 import { formatCategory, severityStyle, type Severity } from './sentry';
 import { Logo, PendingScoreDial, RiskMascot, ScoreRing } from './primitives';
+import {
+  type ConnectionSettings,
+  getConnectionSettings,
+  getDefaultConnectionSettings,
+  LOCAL_API_BASE_URL,
+  normalizeEndpointUrl,
+  requestEndpointPermission,
+  resetConnectionSettings,
+  saveConnectionSettings,
+  TAILSCALE_API_BASE_URL,
+} from '../utils/connectionSettings';
 
 const mascotAnalyzing = "/Site-Sentry-assests/site-sentry-mascot-analyzing.png";
 const mascotOffline = "/Site-Sentry-assests/site-sentry-mascot-offline.png";
@@ -12,13 +23,28 @@ const SectionTitle = ({ children }: { children: string }) => (
   <h3 className="mb-3 text-sm font-semibold text-heading">{children}</h3>
 );
 
-function Header() {
+function Header({
+  settingsOpen,
+  onToggleSettings,
+}: {
+  settingsOpen: boolean;
+  onToggleSettings: () => void;
+}) {
   return (
-    <header className="flex shrink-0 items-center border-b border-border bg-background px-4 py-3 text-primary-foreground">
+    <header className="flex shrink-0 items-center justify-between border-b border-border bg-background px-4 py-3 text-primary-foreground">
       <div className="flex items-center gap-3 border-l border-analysis/55 pl-3">
         <Logo className="h-8 w-8 shrink-0" />
         <p className="text-sm font-semibold tracking-wide text-heading">Site Sentry</p>
       </div>
+      <button
+        type="button"
+        onClick={onToggleSettings}
+        aria-label={settingsOpen ? 'Close connection settings' : 'Connection settings'}
+        title={settingsOpen ? 'Close connection settings' : 'Connection settings'}
+        className="inline-flex h-8 w-8 items-center justify-center border border-border/70 bg-card text-muted-foreground transition-colors hover:bg-secondary hover:text-heading"
+      >
+        {settingsOpen ? <X className="h-4 w-4" aria-hidden="true" /> : <Settings className="h-4 w-4" aria-hidden="true" />}
+      </button>
     </header>
   );
 }
@@ -28,6 +54,25 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [pollRun, setPollRun] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [connection, setConnection] = useState<ConnectionSettings>(() => getDefaultConnectionSettings());
+  const [apiDraft, setApiDraft] = useState(() => getDefaultConnectionSettings().apiBaseUrl);
+  const [dashboardDraft, setDashboardDraft] = useState(() => getDefaultConnectionSettings().dashboardUrl);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    void getConnectionSettings().then((loaded) => {
+      if (!mounted) return;
+      setConnection(loaded);
+      setApiDraft(loaded.apiBaseUrl);
+      setDashboardDraft(loaded.dashboardUrl);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -84,11 +129,150 @@ export default function App() {
     });
   };
 
+  const handleToggleSettings = () => {
+    setSettingsError(null);
+    setApiDraft(connection.apiBaseUrl);
+    setDashboardDraft(connection.dashboardUrl);
+    setSettingsOpen((open) => !open);
+  };
+
+  const handleSaveSettings = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSettingsError(null);
+    setSavingSettings(true);
+    try {
+      const normalizedApi = normalizeEndpointUrl(apiDraft);
+      const normalizedDashboard = normalizeEndpointUrl(dashboardDraft);
+      const granted = await requestEndpointPermission(normalizedApi);
+      if (!granted) {
+        setSettingsError('Chrome permission for that server origin was denied.');
+        return;
+      }
+      const saved = await saveConnectionSettings({
+        apiBaseUrl: normalizedApi,
+        dashboardUrl: normalizedDashboard,
+      });
+      setConnection(saved);
+      setApiDraft(saved.apiBaseUrl);
+      setDashboardDraft(saved.dashboardUrl);
+      setSettingsOpen(false);
+      handleRetryScan();
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : 'Unable to save settings.');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleResetSettings = async () => {
+    setSettingsError(null);
+    const defaults = await resetConnectionSettings();
+    setConnection(defaults);
+    setApiDraft(defaults.apiBaseUrl);
+    setDashboardDraft(defaults.dashboardUrl);
+  };
+
   return (
     <div className="mx-auto flex h-[600px] w-full min-w-0 max-w-[380px] flex-col overflow-hidden border border-border bg-card shadow-[0_18px_48px_rgb(0_0_0/0.3)] max-sm:h-[600px] max-sm:min-h-[420px]">
-      <Header />
+      <Header settingsOpen={settingsOpen} onToggleSettings={handleToggleSettings} />
       <div className="min-h-0 flex-1 overflow-y-auto bg-background/55">
-        {loading && (
+        {settingsOpen ? (
+          <form onSubmit={handleSaveSettings} className="flex flex-col gap-4 p-4">
+            <div>
+              <h2 className="text-sm font-semibold text-heading">Connection settings</h2>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                Switch between your public Tailscale endpoint and local development port.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setApiDraft(TAILSCALE_API_BASE_URL)}
+                className={cn(
+                  'border px-2.5 py-2 text-left text-[11px] transition-colors',
+                  apiDraft.trim().replace(/\/+$/, '') === TAILSCALE_API_BASE_URL
+                    ? 'border-analysis bg-secondary text-heading'
+                    : 'border-border bg-background text-muted-foreground hover:text-heading'
+                )}
+              >
+                <span className="block font-semibold text-heading">Tailscale</span>
+                <span className="block truncate font-mono text-[9px]">sitesentry.tail3b0fa1.ts.net</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setApiDraft(LOCAL_API_BASE_URL)}
+                className={cn(
+                  'border px-2.5 py-2 text-left text-[11px] transition-colors',
+                  apiDraft.trim().replace(/\/+$/, '') === LOCAL_API_BASE_URL
+                    ? 'border-analysis bg-secondary text-heading'
+                    : 'border-border bg-background text-muted-foreground hover:text-heading'
+                )}
+              >
+                <span className="block font-semibold text-heading">Localhost</span>
+                <span className="block truncate font-mono text-[9px]">localhost:8000</span>
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="api-base-url" className="block text-xs font-medium text-heading">
+                Backend API URL
+              </label>
+              <input
+                id="api-base-url"
+                type="url"
+                value={apiDraft}
+                onChange={(e) => setApiDraft(e.target.value)}
+                placeholder={TAILSCALE_API_BASE_URL}
+                className="w-full border border-border bg-background px-2.5 py-2 font-mono text-xs text-heading focus:border-analysis focus:outline-none"
+                required
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="dashboard-url" className="block text-xs font-medium text-heading">
+                Dashboard URL
+              </label>
+              <input
+                id="dashboard-url"
+                type="url"
+                value={dashboardDraft}
+                onChange={(e) => setDashboardDraft(e.target.value)}
+                placeholder="https://your-project.vercel.app"
+                className="w-full border border-border bg-background px-2.5 py-2 font-mono text-xs text-heading focus:border-analysis focus:outline-none"
+                required
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Opened when clicking &ldquo;View full analysis dashboard&rdquo;.
+              </p>
+            </div>
+
+            {settingsError && (
+              <p role="alert" className="border-l-2 border-danger bg-secondary/70 px-2.5 py-2 text-xs text-danger">
+                {settingsError}
+              </p>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="inline-flex min-h-9 flex-1 items-center justify-center border border-analysis/60 bg-secondary px-3 text-xs font-medium text-heading transition-colors hover:bg-secondary/80 disabled:opacity-60"
+              >
+                {savingSettings ? 'Saving...' : 'Save & Re-scan'}
+              </button>
+              <button
+                type="button"
+                onClick={handleResetSettings}
+                className="inline-flex min-h-9 items-center justify-center border border-border bg-background px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-heading"
+              >
+                Reset
+              </button>
+            </div>
+          </form>
+        ) : (
+          <>
+            {loading && (
           <div className="blueprint-field flex h-full flex-col justify-center p-4 sm:p-5">
             <div className="mx-auto grid w-full max-w-[340px] grid-cols-[minmax(0,1fr)_92px] items-center gap-3">
               <div className="flex min-w-0 items-center gap-2.5">
@@ -122,19 +306,21 @@ export default function App() {
             </button>
           </div>
         )}
-        {!loading && !error && analysis && <Result data={analysis} onRetry={handleRetryScan} />}
+            {!loading && !error && analysis && <Result data={analysis} onRetry={handleRetryScan} />}
+          </>
+        )}
       </div>
       <footer className="flex-none border-t border-border bg-background">
-        {!loading && !error && analysis && (
+        {!settingsOpen && !loading && !error && analysis && (
           <div className="px-3 py-2.5">
-            <a href={(import.meta.env.VITE_DASHBOARD_URL || 'http://localhost:3000') + '/console'} target="_blank" rel="noreferrer" className="inline-flex min-h-10 w-full items-center justify-center gap-2 border px-3 py-2 text-xs font-medium transition-colors border-border bg-background text-heading hover:bg-secondary">
+            <a href={`${connection.dashboardUrl}/console`} target="_blank" rel="noreferrer" className="inline-flex min-h-10 w-full items-center justify-center gap-2 border px-3 py-2 text-xs font-medium transition-colors border-border bg-background text-heading hover:bg-secondary">
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               View full analysis dashboard
             </a>
           </div>
         )}
-        <p className="border-t border-border/70 px-3 py-2 text-center font-mono text-[9px] text-muted-foreground">
-          v0.1.0 · Connected to Site Sentry Engine
+        <p className="truncate border-t border-border/70 px-3 py-2 text-center font-mono text-[9px] text-muted-foreground">
+          v0.1.0 · {connection.apiBaseUrl.replace(/^https?:\/\//, '')}
         </p>
       </footer>
     </div>

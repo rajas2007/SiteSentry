@@ -223,4 +223,80 @@ describe('App component', () => {
     expect(screen.getAllByText(/Rate limit exceeded/).length).toBeGreaterThan(0);
     expect(screen.getByText('UNAVAILABLE')).toBeInTheDocument();
   });
+
+  it('allows switching server and dashboard URLs in connection settings and re-scanning', async () => {
+    const store: Record<string, unknown> = {};
+    const calls: string[] = [];
+
+    Object.defineProperty(global, 'chrome', {
+      writable: true,
+      value: {
+        runtime: {
+          sendMessage: vi.fn((...args: unknown[]) => {
+            const msg = args[0] as { type: string };
+            calls.push(msg.type);
+            const cb = args[args.length - 1] as (res: ExtensionMessageResponse) => void;
+            cb({
+              status: 'SUCCESS',
+              data: {
+                analysis_id: 'cfg-1',
+                score: 95,
+                severity: 'low',
+                confidence: 0.9,
+                threat_category: 'safe',
+                recommendations: [],
+                factors: [],
+                decision: {
+                  action: 'allow',
+                  severity: 'low',
+                  ui: { color: 'emerald' },
+                },
+              },
+            });
+            return Promise.resolve();
+          }),
+        },
+        storage: {
+          local: {
+            get: vi.fn(async (key: string) => ({ [key]: store[key] })),
+            set: vi.fn(async (items: Record<string, unknown>) => {
+              Object.assign(store, items);
+            }),
+            remove: vi.fn(async (key: string) => {
+              delete store[key];
+            }),
+          },
+        },
+        permissions: {
+          contains: vi.fn(async () => true),
+          request: vi.fn(async () => true),
+        },
+      },
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Browsing permitted.')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Connection settings/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Localhost/i }));
+    fireEvent.change(screen.getByLabelText(/Dashboard URL/i), {
+      target: { value: 'https://sitesentry-demo.vercel.app/' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save & Re-scan/i }));
+
+    await waitFor(() => {
+      expect(calls).toContain('RETRY_CURRENT_SCAN');
+    });
+
+    expect(store.sitesentry_connection_settings).toEqual({
+      apiBaseUrl: 'http://localhost:8000',
+      dashboardUrl: 'https://sitesentry-demo.vercel.app',
+    });
+
+    const dashboardLink = screen.getByRole('link', { name: /View full analysis dashboard/i });
+    expect(dashboardLink).toHaveAttribute('href', 'https://sitesentry-demo.vercel.app/console');
+  });
 });
